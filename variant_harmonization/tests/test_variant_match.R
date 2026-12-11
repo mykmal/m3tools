@@ -744,8 +744,8 @@ N <- 4000
 A1 <- sample(b, N, TRUE); A2 <- sample(b, N, TRUE)
 drop <- A1 == A2 | rc1[A1] == A2        # degenerate, and palindromes (tested below)
 A1 <- A1[!drop]; A2 <- A2[!drop]; N <- length(A1)
-f   <- round(runif(N, 0.05, 0.45), 4)   # away from 0.5, so orientation is decidable
-bt  <- round(rnorm(N), 4)
+f   <- round(stats::runif(N, 0.05, 0.45), 4)   # away from 0.5, so orientation is decidable
+bt  <- round(stats::rnorm(N), 4)
 pos <- sample(1e7, N); chr <- as.character(sample(1:22, N, TRUE))
 t_swap <- sample(c(TRUE, FALSE), N, TRUE); t_strand <- sample(c(TRUE, FALSE), N, TRUE)
 q_swap <- sample(c(TRUE, FALSE), N, TRUE); q_strand <- sample(c(TRUE, FALSE), N, TRUE)
@@ -758,7 +758,7 @@ pgsr <- qdf(chromosome = chr, position = pos,
             effect_allele = lets(ifelse(q_swap, A2, A1), q_strand),
             other_allele  = lets(ifelse(q_swap, A1, A2), q_strand),
             effect_allele_frequency = ifelse(q_swap, 1 - f, f),
-            effect_weight = round(rnorm(N), 4))
+            effect_weight = round(stats::rnorm(N), 4))
 key <- paste(chr, pos)
 h <- harmonize_pgs(pgsr, tgt); h <- h[match(key, paste(h$chromosome, h$position)), ]
 ok("randomised SNPs all resolve", all(h$usable))
@@ -784,8 +784,8 @@ ok("randomised frequencies aligned to the query effect allele",
 set.seed(12)
 M   <- 2000
 P1  <- sample(b, M, TRUE); P2 <- rc1[P1]
-fp  <- round(runif(M, 0.05, 0.35), 4)   # far from 0.5, so the inference is decidable
-btp <- round(rnorm(M), 4)
+fp  <- round(stats::runif(M, 0.05, 0.35), 4)   # far from 0.5, so the inference is decidable
+btp <- round(stats::rnorm(M), 4)
 pp  <- sample(1e7, M); cp <- as.character(sample(1:22, M, TRUE))
 ps  <- sample(c(TRUE, FALSE), M, TRUE)  # target label order
 qs  <- sample(c(TRUE, FALSE), M, TRUE)  # query physical allele choice
@@ -798,7 +798,7 @@ pgp <- qdf(chromosome = cp, position = pp,
            effect_allele = lets(ifelse(qs, P2, P1), hid),
            other_allele  = lets(ifelse(qs, P1, P2), hid),
            effect_allele_frequency = ifelse(qs, 1 - fp, fp),
-           effect_weight = round(rnorm(M), 4))
+           effect_weight = round(stats::rnorm(M), 4))
 ap <- annotate_pgs_with_gwas(pgp, tgp)
 ap <- ap[match(paste(cp, pp), paste(ap$chromosome, ap$position)), ]
 ok("randomised palindromes all flagged", all(ap$palindromic))
@@ -815,7 +815,7 @@ anch <- sample(b, K, TRUE)
 ins  <- vapply(sample(1:5, K, TRUE), function(k) paste(sample(b, k, TRUE), collapse = ""), "")
 padq <- vapply(sample(0:3, K, TRUE), function(k) paste(sample(b, k, TRUE), collapse = ""), "")
 padt <- vapply(sample(0:3, K, TRUE), function(k) paste(sample(b, k, TRUE), collapse = ""), "")
-fi   <- round(runif(K, 0.05, 0.45), 4); bti <- round(rnorm(K), 4)
+fi   <- round(stats::runif(K, 0.05, 0.45), 4); bti <- round(stats::rnorm(K), 4)
 pi_  <- sample(1e7, K); ci <- as.character(sample(1:22, K, TRUE))
 tsw  <- sample(c(TRUE, FALSE), K, TRUE); qsw <- sample(c(TRUE, FALSE), K, TRUE)
 tgi <- qdf(chromosome = ci, position = pi_,
@@ -827,7 +827,7 @@ pgi <- qdf(chromosome = ci, position = pi_,
            effect_allele = ifelse(qsw, paste0(anch, ins, padq), paste0(anch, padq)),
            other_allele  = ifelse(qsw, paste0(anch, padq), paste0(anch, ins, padq)),
            effect_allele_frequency = ifelse(qsw, 1 - fi, fi),
-           effect_weight = round(rnorm(K), 4))
+           effect_weight = round(stats::rnorm(K), 4))
 ki <- paste(ci, pi_)
 ai <- annotate_pgs_with_gwas(pgi, tgi); ai <- ai[match(ki, paste(ai$chromosome, ai$position)), ]
 ok("randomised indels all resolve", all(ai$usable))
