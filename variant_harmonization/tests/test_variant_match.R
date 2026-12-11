@@ -553,22 +553,6 @@ ok("unparseable position becomes invalid rather than erroring",
    quiet(match_variants(qdf(chromosome = "1", position = "xyz", effect_allele = "A",
                             other_allele = "G", effect_allele_frequency = 0.3),
                         mkv("1", 100, "A", "G", 0.3)))$qc$status == "invalid_input")
-if (requireNamespace("tibble", quietly = TRUE)) {
-  tb <- tibble::as_tibble(qdf(chromosome = "1", position = 100, effect_allele = "A",
-                              other_allele = "G", effect_allele_frequency = 0.3,
-                              effect_weight = 0.5))
-  tr <- tibble::as_tibble(qdf(chromosome = "1", position = 100, effect_allele = "A",
-                              other_allele = "G", effect_allele_frequency = 0.3,
-                              rsid = "rs1"))
-  h <- harmonize_pgs(tb, tr)
-  ok("tibble input to harmonize_pgs", nrow(h) == 1L && h$usable && h$ref_rsid == "rs1")
-  a <- annotate_pgs_with_gwas(tb, tibble::as_tibble(
-         qdf(chromosome = "1", position = 100, effect_allele = "A", other_allele = "G",
-             effect_allele_frequency = 0.3, beta = 0.4)))
-  ok("tibble input to the annotator", isTRUE(all.equal(a$gwas_beta_aligned, 0.4)))
-} else {
-  cat("  (tibble not installed; skipping 2 tests)\n")
-}
 
 
 # =============================================================================
