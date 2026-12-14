@@ -305,7 +305,8 @@
 #
 # status is one of:
 #   invalid_input, unmatched, allele_mismatch, allele_mismatch_indel_revcomp,
-#   indel_window_ambiguous, palindromic_unresolved, match, allele_swap
+#   indel_window_ambiguous, indel_insdel_ambiguous, palindromic_unresolved,
+#   match, allele_swap
 # =============================================================================
 match_variants <- function(query, target,
                            indel_pos_tol       = 1,
@@ -387,14 +388,29 @@ match_variants <- function(query, target,
   tr_idx_by_chr <- split(o_tr, t_chr_norm[o_tr])
   tr_pos_by_chr <- split(t_tr_pos[o_tr], t_chr_norm[o_tr])
 
-  # Duplicate-target check. Two target rows describing the SAME variant (same
-  # site, same unordered allele pair -- so A/G and G/A count as duplicates,
-  # because they are two representations of one variant) are both
+  # Duplicate-target check. Two target rows describing the SAME variant are both
   # allele-compatible with a query row, and the tie between them breaks on
   # target ROW ORDER. That makes the pass-through columns (INFO score, rsid,
   # se, ...) depend on how the file happened to be sorted. Multi-allelic sites
   # split across rows (A/G plus A/C) have different allele pairs and are NOT
   # flagged.
+  #
+  # Which rows count as the same variant depends on whether the alleles differ
+  # in length. For equal-length alleles the reference genome pins which allele
+  # is REF, so A/G and G/A at one site can only be one variant with its labels
+  # swapped, and the key is the UNORDERED allele pair. For length-changing
+  # alleles it does not: GC/G and G/GC at one anchor are a deletion and an
+  # insertion of the same base, and both are real wherever a multi-allelic site
+  # in a repeat is split into biallelic rows (REF GC with ALTs G and GCC gives
+  # GC/G and GC/GCC, and the latter trims to G/GC). Keying those on the
+  # unordered pair reported every such site as a duplicate -- 1,932 rows of a
+  # 17-million-row panel that contained no duplicates at all. Length-changing
+  # rows are therefore keyed on the ORDERED allele pair, which separates the two
+  # events as long as the target orders every row's alleles the same way
+  # (effect = ALT throughout, as in plink2 --freq output, or effect = REF
+  # throughout; a minor-allele convention can still give both the same order).
+  # A query that lands on such a pair is refused in the row loop below, with
+  # status indel_insdel_ambiguous.
   #
   # The check runs on the TRIMMED representation, so two rows that differ only
   # in padding (1000 CT/C and 1000 CTT/CT) are recognized as the duplicates they
@@ -415,8 +431,10 @@ match_variants <- function(query, target,
     colocate <- chr_i * 1e9 + t_tr_pos
     at_site  <- duplicated(colocate) | duplicated(colocate, fromLast = TRUE)
     if (any(at_site)) {
-      a1  <- pmin(t_tr_ea[at_site], t_tr_oa[at_site])
-      a2  <- pmax(t_tr_ea[at_site], t_tr_oa[at_site])
+      s_ea <- t_tr_ea[at_site]; s_oa <- t_tr_oa[at_site]
+      a1   <- pmin(s_ea, s_oa); a2 <- pmax(s_ea, s_oa)
+      lc   <- t_len_chg[at_site]                # length-changing: keep the order
+      a1[lc] <- s_ea[lc]; a2[lc] <- s_oa[lc]
       key <- paste(t_chr_norm[at_site], t_tr_pos[at_site], a1, a2, sep = ":")
       n_dup <- sum(duplicated(key))
       if (n_dup > 0L)
@@ -644,6 +662,31 @@ match_variants <- function(query, target,
     # indels can share a length and sequence, so "nearest wins" would quietly
     # pick a different variant; refuse rather than guess.
     if (via_window && length(ok) > 1L) { status[i] <- "indel_window_ambiguous"; next }
+
+    # An insertion and a deletion of the same bases at one anchor (G/GC and
+    # GC/G) are written with the same two allele strings, and only which of the
+    # two is REF tells them apart -- which a query cannot say, because its
+    # effect/other labels are not REF/ALT. When the target lists BOTH events at
+    # the query's trimmed position (in opposite allele orders, which is what the
+    # duplicate check above relies on), either could be the query's variant,
+    # and the tie-break below would take whichever came first in the file: the
+    # wrong event about half the time, and silently, since the two are not
+    # duplicates. Refuse instead. The check uses the trimmed representation
+    # whichever rung matched, so the counterpart is found even when it is
+    # padded differently. (Allele frequencies would usually separate the two
+    # events, but resolving the pair that way is not attempted here.)
+    if (len_changing && !via_window && !is.null(tr_group)) {
+      lo <- tr_lo[i]; hi <- tr_hi[i]
+      ct <- if (hi > lo) tr_group[(lo + 1L):hi] else integer(0)
+      same_ord <- t_tr_ea[ct] == q_tr_ea[i] & t_tr_oa[ct] == q_tr_oa[i]
+      swap_ord <- t_tr_ea[ct] == q_tr_oa[i] & t_tr_oa[ct] == q_tr_ea[i]
+      if (any(same_ord) && any(swap_ord)) {
+        status[i]    <- "indel_insdel_ambiguous"
+        n_matches[i] <- sum(same_ord | swap_ord)
+        next
+      }
+    }
+
     # Nearest position wins; at equal position a same-strand (direct) match
     # beats a reverse-complement one, so a genuine exact-letter match is never
     # overridden by a coincidental complement match at the same site. Remaining

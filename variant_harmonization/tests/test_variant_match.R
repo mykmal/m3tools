@@ -686,15 +686,18 @@ q <- rbind(mkv("1", 100, "A", "G", 0.3),      # match
            mkv("1", 500, "CT", "C", 0.1),     # indel_window_ambiguous
            mkv("1", 600, "-",  "G", 0.3),     # invalid_input
            mkv("1", 700, "CT", "C", 0.1),     # match via trimmed_window
-           mkv("1", 800, "A", "G", 0.3))      # unmatched
+           mkv("1", 800, "A", "G", 0.3),      # unmatched
+           mkv("1", 900, "GC", "G", 0.1))     # indel_insdel_ambiguous
 t <- rbind(mkv("1", 100, "A", "G", 0.3), mkv("1", 200, "C", "G", 0.3),
            mkv("1", 300, "AG", "G", 0.1), mkv("1", 400, "A", "T", 0.2),
            mkv("1", 499, "CT", "C", 0.1), mkv("1", 501, "CT", "C", 0.1),
-           mkv("1", 701, "CT", "C", 0.1), mkv("2", 800, "A", "G", 0.3))
+           mkv("1", 701, "CT", "C", 0.1), mkv("2", 800, "A", "G", 0.3),
+           mkv("1", 900, "GC", "G", 0.1), mkv("1", 900, "G", "GC", 0.05))
 r <- quiet(match_variants(q, t, indel_pos_tol = 1))$qc
 ok("all documented statuses reachable",
    all(c("match", "allele_mismatch", "palindromic_unresolved",
-         "indel_window_ambiguous", "invalid_input", "unmatched") %in% r$status))
+         "indel_window_ambiguous", "indel_insdel_ambiguous", "invalid_input",
+         "unmatched") %in% r$status))
 # `usable` means exactly "orientation resolved".
 ok("usable iff the orientation is known", identical(r$usable, !is.na(r$allele_flipped)))
 # The annotator takes its aligned frequency from the matcher, which NAs on
@@ -845,6 +848,53 @@ ok("no false duplicate when positions reach 1e9", !any(grepl("duplicate", w)))
 ok("real duplicate still caught at 1e9",
    any(grepl("duplicate", warns(match_variants(mkv("A", 1e9 + 1, "A", "G", 0.3),
        rbind(mkv("A", 1e9 + 1, "A", "G", 0.3), mkv("A", 1e9 + 1, "G", "A", 0.7)))))))
+
+# An insertion and a deletion of the same base at one anchor share an allele
+# pair but are different variants: REF GC with ALTs G and GCC, split into
+# biallelic rows and trimmed, gives GC/G (a deletion) plus G/GC (an insertion).
+# The duplicate check keyed indels on the UNORDERED pair, so it reported every
+# such site as a duplicate -- 1,932 rows of a real panel that had none. These
+# rows put ALT in effect_allele, as plink2 --freq output does.
+del_row <- mkv("1", 2000, "G",  "GC", 0.0085)    # REF GC -> ALT G
+ins_row <- mkv("1", 2000, "GC", "G",  0.0036)    # REF G  -> ALT GC
+ins_pad <- mkv("1", 2000, "GCC", "GC", 0.0036)   # the same insertion, padded
+snp_q   <- mkv("1", 100, "A", "G", 0.3)
+ok("insertion and deletion at one anchor are not duplicates",
+   !any(grepl("duplicate", warns(match_variants(snp_q, rbind(del_row, ins_row))))))
+ok("differently padded insertion and deletion are not duplicates",
+   !any(grepl("duplicate", warns(match_variants(snp_q, rbind(del_row, ins_pad))))))
+ok("identical indel rows are still duplicates",
+   any(grepl("duplicate", warns(match_variants(snp_q, rbind(del_row, del_row))))))
+ok("label-swapped SNP rows are still duplicates",
+   any(grepl("duplicate", warns(match_variants(snp_q,
+       rbind(mkv("1", 100, "A", "G", 0.3), mkv("1", 100, "G", "A", 0.7)))))))
+
+# A query indel landing on such a pair could be either event, because its
+# effect/other labels are not REF/ALT. The tie-break used to take whichever row
+# came first in the file, so a deletion was matched to the insertion (usable,
+# with a frequency residual near 1) whenever the insertion was listed first.
+# It must be refused, whatever the row order and allele order.
+pairs <- list("deletion listed first"  = rbind(del_row, ins_row),
+              "insertion listed first" = rbind(ins_row, del_row),
+              "insertion padded"       = rbind(del_row, ins_pad),
+              "both padded"            = rbind(mkv("1", 2000, "GC", "GCC", 0.0085), ins_pad))
+for (nm in names(pairs)) {
+  for (q in list(del_row, ins_row)) {
+    ok(sprintf("query %s/%s refused on an insertion/deletion pair (%s)",
+               q$effect_allele, q$other_allele, nm),
+       one(q, pairs[[nm]])$status == "indel_insdel_ambiguous")
+  }
+}
+r <- one(del_row, rbind(ins_row, del_row))
+ok("refused insertion/deletion pair is not usable", !r$usable)
+ok("refused insertion/deletion pair names no target row", is.na(r$target_idx))
+ok("refused insertion/deletion pair leaves orientation NA", is.na(r$allele_flipped))
+eq("refused insertion/deletion pair counts both candidates", r$n_target_matches, 2L)
+# Only the exact counterpart blocks a match: an insertion of a different base at
+# the same anchor is a different variant, and the deletion still matches.
+r <- one(del_row, rbind(mkv("1", 2000, "GA", "G", 0.001), del_row))
+ok("insertion of another base does not block the match",
+   r$status == "match" && r$target_idx == 2L)
 
 # pos_shift is a signed base-pair count, not a flag. Filtering it as a logical
 # would index by row position instead of masking.
