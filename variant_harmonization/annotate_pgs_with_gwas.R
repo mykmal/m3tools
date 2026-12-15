@@ -18,33 +18,34 @@
 # each of the following that is present is re-expressed for the PGS effect
 # allele:
 #
-#   beta, z_score             sign reversed
-#   odds_ratio, hazard_ratio  inverted (1 / x)
-#   ci_lower, ci_upper        bounds swapped, then each one reversed on the
-#                             scale of the estimate the interval belongs to
-#   effect_allele_frequency   1 - frequency (taken from match_variants())
+#   beta, z_score                  sign reversed
+#   odds_ratio, hazard_ratio       inverted (1 / x)
+#   beta_ci_lower, beta_ci_upper   limits swapped, then each one negated
+#   or_ci_lower, or_ci_upper       limits swapped, then each one inverted
+#   hr_ci_lower, hr_ci_upper       limits swapped, then each one inverted
+#   effect_allele_frequency        1 - frequency (taken from match_variants())
 #
 # Every other GWAS column (standard_error, p_value, n, rsid, ...) is passed
 # through unchanged with a gwas_ prefix. That is only right for columns that do
 # not depend on which allele is the effect allele, so a direction-dependent
 # column under any other name (a frequency in cases, say) is NOT aligned.
 #
-# Both ways of reversing a confidence interval reverse the order of its bounds,
+# Both ways of reversing a confidence interval reverse the order of its limits,
 # which is why they swap: [0.1, 0.3] for beta becomes [-0.3, -0.1], and
 # [1.25, 2] for an odds ratio becomes [0.5, 0.8]. Which of the two applies
-# depends on the estimate the interval belongs to, and a bare pair of numbers
-# does not say which that is. The rule followed here is the GWAS Catalog's: its
-# format documentation defines ci_lower and ci_upper as the interval for the
-# odds ratio, so an interval is taken to belong to odds_ratio (or hazard_ratio)
-# whenever the file has one, and to beta otherwise. Columns holding only missing
-# values do not count, so an all-NA odds_ratio column (as in files that carry a
-# column for every effect measure) does not claim an interval meant for beta.
+# depends on the estimate the interval belongs to, so confidence limits must be
+# named for it, as above. Unprefixed ci_lower and ci_upper (the GWAS-SSF names)
+# do not say which estimate that is, and are rejected rather than guessed at,
+# even when the file has only one estimate they could belong to. So is any
+# other column whose name ends in ci_lower or ci_upper, so that a misnamed limit
+# (odds_ratio_ci_lower, say) cannot slip through unaligned.
 #
-# Getting the scale wrong would produce aligned intervals that are wrong but
-# plausible-looking, so the choice is checked against the data. Limits of an
-# interval on the ratio scale must be non-negative (a negative limit means the
-# interval is on the log scale, and is an error), and intervals that do not
-# contain the estimate they are taken to belong to are counted in a warning.
+# Limits named for the wrong estimate would still be aligned into intervals that
+# are wrong but plausible-looking, so the names are checked against the data:
+#   - limits with values need values of the estimate they are named for;
+#   - limits of an interval for a ratio must be non-negative (a negative limit
+#     means the interval is on the log scale, so it is an interval for beta);
+#   - intervals that do not contain their estimate are counted in a warning.
 #
 # Odds and hazard ratios themselves must be non-negative too, the same
 # constraint GWAS-SSF's validator applies. A negative "ratio" is either a
@@ -67,9 +68,10 @@
 #
 # Raw GWAS values at matched rows, for auditing the decision:
 #   gwas_position_matched, gwas_effect_allele, gwas_other_allele, then whichever
-#   of gwas_beta, gwas_z_score, gwas_odds_ratio, gwas_hazard_ratio,
-#   gwas_ci_lower and gwas_ci_upper are present, then
-#   gwas_effect_allele_frequency
+#   of the statistics above are present, each estimate followed by its limits
+#   (gwas_beta, gwas_beta_ci_lower, gwas_beta_ci_upper, gwas_z_score,
+#   gwas_odds_ratio, gwas_or_ci_lower, gwas_or_ci_upper, gwas_hazard_ratio,
+#   gwas_hr_ci_lower, gwas_hr_ci_upper), then gwas_effect_allele_frequency
 #
 # GWAS values aligned to the PGS effect allele, NA wherever `usable` is FALSE:
 #   the same statistics with an _aligned suffix, in the same order, then
@@ -81,28 +83,45 @@ annotate_pgs_with_gwas <- function(pgs, gwas,
                                    freq_resid_thresh   = 0.15,
                                    freq_tie_tol        = 1e-8,
                                    unmatched_warn_frac = 0.5) {
-  # The direction-dependent statistics, in output order. Signed statistics
-  # change sign when the effect allele is reversed, and ratios are inverted.
-  signed  <- c("beta", "z_score")
-  ratios  <- c("odds_ratio", "hazard_ratio")
-  stats   <- intersect(c(signed, ratios), names(gwas))
-  ci_cols <- intersect(c("ci_lower", "ci_upper"), names(gwas))
+  # The estimates, in output order. Ratios are inverted when the effect allele
+  # is reversed, and the others change sign. Confidence limits are named for
+  # their estimate with the prefixes below (a z-score has no interval).
+  ests      <- c("beta", "z_score", "odds_ratio", "hazard_ratio")
+  ratios    <- c("odds_ratio", "hazard_ratio")
+  ci_prefix <- c(beta = "beta", odds_ratio = "or", hazard_ratio = "hr")
+  ci_lims   <- function(est) paste0(ci_prefix[[est]], c("_ci_lower", "_ci_upper"))
+  all_lims  <- unlist(lapply(names(ci_prefix), ci_lims))
+  stats     <- intersect(ests, names(gwas))
+  ci_cols   <- intersect(all_lims, names(gwas))
 
   if (length(stats) == 0L)
     stop("gwas must contain at least one of beta, z_score, odds_ratio, or hazard_ratio.",
          call. = FALSE)
+  # How an interval is aligned depends on the estimate it belongs to, so every
+  # column that looks like a confidence limit must say which (see the header).
+  unnamed <- setdiff(grep("ci_(lower|upper)$", names(gwas), ignore.case = TRUE, value = TRUE),
+                     all_lims)
+  if (length(unnamed) > 0L)
+    stop(sprintf(paste0("gwas: confidence limits must be named for the estimate they ",
+                        "belong to, which decides how they are aligned (beta_ci_lower ",
+                        "and beta_ci_upper, or_ci_lower and or_ci_upper, or hr_ci_lower ",
+                        "and hr_ci_upper). Rename or drop %s."),
+                 paste(unnamed, collapse = ", ")), call. = FALSE)
   # One limit on its own cannot be aligned: reversing an interval moves each
   # limit to the other's place, so the aligned value of one comes from the other.
-  if (length(ci_cols) == 1L)
-    stop(sprintf(paste0("gwas has %s but not %s. Confidence limits can only be ",
-                        "aligned as a pair, so supply both or neither."),
-                 ci_cols, setdiff(c("ci_lower", "ci_upper"), ci_cols)), call. = FALSE)
+  for (est in names(ci_prefix)) {
+    lims <- ci_lims(est)
+    if (sum(lims %in% names(gwas)) == 1L)
+      stop(sprintf(paste0("gwas has %s but not %s. Confidence limits can only be ",
+                          "aligned as a pair, so supply both or neither."),
+                   intersect(lims, names(gwas)), setdiff(lims, names(gwas))), call. = FALSE)
+  }
 
   for (col in c(stats, ci_cols))
     gwas[[col]] <- .vm_as_num(gwas[[col]], sprintf("gwas$%s", col))
 
-  # Ratios, and the limits of an interval on the ratio scale, cannot be
-  # negative (see the header).
+  # Ratios, and the limits of an interval for one, cannot be negative (see the
+  # header).
   chk_nonneg <- function(x, what, hint) {
     bad <- !is.na(x) & x < 0
     if (any(bad))
@@ -115,36 +134,33 @@ annotate_pgs_with_gwas <- function(pgs, gwas,
                paste0("Log-scale values belong in beta, and missing-data codes such ",
                       "as -9 must be recoded to NA first."))
 
-  # The estimate the confidence interval belongs to: the first ratio with any
-  # data, else beta (see the header). NA when none of them has data, which is
-  # only acceptable if the interval has none either.
-  ci_ratio <- FALSE
-  if (length(ci_cols) == 2L) {
-    has_data <- function(col) col %in% names(gwas) && any(!is.na(gwas[[col]]))
-    ci_of <- c(Filter(has_data, ratios), if (has_data("beta")) "beta")[1L]
-    if (is.na(ci_of)) {
-      if (has_data("ci_lower") || has_data("ci_upper"))
-        stop(paste0("gwas: ci_lower and ci_upper cannot be aligned without the estimate ",
-                    "they belong to, and none of beta, odds_ratio, or hazard_ratio has ",
-                    "any non-missing values."), call. = FALSE)
-    } else {
-      ci_ratio <- ci_of %in% ratios
-      if (ci_ratio)
-        for (col in ci_cols)
-          chk_nonneg(gwas[[col]], sprintf("gwas$%s", col),
-                     sprintf(paste0("The confidence interval is taken to belong to %s, ",
-                                    "so it is on the ratio scale. An interval on the log ",
-                                    "scale belongs to beta: supply it without odds_ratio ",
-                                    "and hazard_ratio."), ci_of))
-      est    <- gwas[[ci_of]]
-      chk    <- !is.na(est) & !is.na(gwas$ci_lower) & !is.na(gwas$ci_upper)
-      out_of <- chk & (est < gwas$ci_lower | est > gwas$ci_upper)
-      if (any(out_of))
-        warning(sprintf(paste0("gwas: in %d of %d row(s), ci_lower and ci_upper do not ",
-                               "contain %s, the estimate they are taken to belong to. ",
-                               "Check that they are an interval for %s, on its scale."),
-                        sum(out_of), sum(chk), ci_of, ci_of), call. = FALSE)
-    }
+  # Check each interval against the estimate it is named for, to catch limits
+  # named for the wrong one (see the header). Limits holding only missing values
+  # have nothing to check.
+  has_data <- function(col) col %in% names(gwas) && any(!is.na(gwas[[col]]))
+  for (est in names(ci_prefix)) {
+    lims <- ci_lims(est)
+    if (!all(lims %in% ci_cols) || !(has_data(lims[1]) || has_data(lims[2]))) next
+    if (!has_data(est))
+      stop(sprintf(paste0("gwas has values in %s and %s but none in %s, the estimate ",
+                          "they are named for. Check that they are named for the right ",
+                          "estimate, and supply that estimate with them."),
+                   lims[1], lims[2], est), call. = FALSE)
+    if (est %in% ratios)
+      for (col in lims)
+        chk_nonneg(gwas[[col]], sprintf("gwas$%s", col),
+                   sprintf(paste0("Limits named for %s must be on the ratio scale. An ",
+                                  "interval on the log scale is an interval for beta, and ",
+                                  "belongs in beta_ci_lower and beta_ci_upper."), est))
+    x      <- gwas[[est]]
+    lo     <- gwas[[lims[1]]]
+    hi     <- gwas[[lims[2]]]
+    chk    <- !is.na(x) & !is.na(lo) & !is.na(hi)
+    out_of <- chk & (x < lo | x > hi)
+    if (any(out_of))
+      warning(sprintf(paste0("gwas: in %d of %d row(s), %s and %s do not contain %s. ",
+                             "Check that they are an interval for %s, on its scale."),
+                      sum(out_of), sum(chk), lims[1], lims[2], est, est), call. = FALSE)
   }
 
   m <- match_variants(pgs, gwas,
@@ -168,30 +184,37 @@ annotate_pgs_with_gwas <- function(pgs, gwas,
   add <- list()
   for (col in extra_cols) add[[paste0("gwas_", col)]] <- gwas[[col]][gi]
 
-  # Re-express each direction-dependent statistic for the PGS effect allele.
-  # Values on rows with no resolved orientation get set to NA instead of being
-  # passed through. Columns are built by subset assignment rather than ifelse()
-  # so that they stay numeric even when nothing resolved.
-  flip    <- !is.na(qc$allele_flipped) & qc$allele_flipped
+  # Re-express each direction-dependent statistic for the PGS effect allele,
+  # each estimate followed by its interval. align() takes the reversed value of
+  # `from` where the alleles are flipped, and sets rows with no resolved
+  # orientation to NA instead of passing them through. Columns are built by
+  # subset assignment rather than ifelse() so that they stay numeric even when
+  # nothing resolved.
+  flip  <- !is.na(qc$allele_flipped) & qc$allele_flipped
+  align <- function(x, from, reverse) {
+    x[flip] <- reverse(from[flip])
+    x[!qc$usable] <- NA_real_
+    x
+  }
   raw     <- list()
   aligned <- list()
-  for (col in stats) {
-    x <- gwas[[col]][gi]
-    y <- x
-    y[flip] <- if (col %in% ratios) 1 / x[flip] else -x[flip]
-    y[!qc$usable] <- NA_real_
-    raw[[paste0("gwas_", col)]]                <- x
-    aligned[[paste0("gwas_", col, "_aligned")]] <- y
-  }
-  if (length(ci_cols) == 2L) {
-    reverse <- if (ci_ratio) function(x) 1 / x else function(x) -x
-    lo <- gwas$ci_lower[gi]; hi <- gwas$ci_upper[gi]
-    lo_aligned <- lo; lo_aligned[flip] <- reverse(hi[flip]); lo_aligned[!qc$usable] <- NA_real_
-    hi_aligned <- hi; hi_aligned[flip] <- reverse(lo[flip]); hi_aligned[!qc$usable] <- NA_real_
-    raw$gwas_ci_lower             <- lo
-    raw$gwas_ci_upper             <- hi
-    aligned$gwas_ci_lower_aligned <- lo_aligned
-    aligned$gwas_ci_upper_aligned <- hi_aligned
+  for (est in ests) {
+    reverse <- if (est %in% ratios) function(v) 1 / v else function(v) -v
+    if (est %in% stats) {
+      x <- gwas[[est]][gi]
+      raw[[paste0("gwas_", est)]]                 <- x
+      aligned[[paste0("gwas_", est, "_aligned")]] <- align(x, x, reverse)
+    }
+    # Reversing an interval reverses the order of its limits, so each aligned
+    # limit comes from the other one.
+    lims <- if (est %in% names(ci_prefix)) ci_lims(est)
+    if (length(lims) > 0L && all(lims %in% ci_cols)) {
+      lo <- gwas[[lims[1]]][gi]
+      hi <- gwas[[lims[2]]][gi]
+      raw[paste0("gwas_", lims)]                 <- list(lo, hi)
+      aligned[paste0("gwas_", lims, "_aligned")] <- list(align(lo, hi, reverse),
+                                                         align(hi, lo, reverse))
+    }
   }
 
   # This function's own output. Assembled as a list and merged below rather than

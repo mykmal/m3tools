@@ -652,50 +652,79 @@ ok("statistics not duplicated into the pass-through block", !anyDuplicated(names
 
 # Reversing an interval reverses the order of its limits, so they swap. On the
 # additive scale of beta, [0.1, 0.3] becomes [-0.3, -0.1]...
-a <- annotate_pgs_with_gwas(dq, dt(beta = 0.2, ci_lower = 0.1, ci_upper = 0.3))
+a <- annotate_pgs_with_gwas(dq, dt(beta = 0.2, beta_ci_lower = 0.1, beta_ci_upper = 0.3))
 eq("beta interval kept where the labels agree",
-   c(a$gwas_ci_lower_aligned[1], a$gwas_ci_upper_aligned[1]), c(0.1, 0.3))
+   c(a$gwas_beta_ci_lower_aligned[1], a$gwas_beta_ci_upper_aligned[1]), c(0.1, 0.3))
 eq("beta interval negated, with its limits swapped",
-   c(a$gwas_ci_lower_aligned[2], a$gwas_ci_upper_aligned[2]), c(-0.3, -0.1))
+   c(a$gwas_beta_ci_lower_aligned[2], a$gwas_beta_ci_upper_aligned[2]), c(-0.3, -0.1))
+eq("raw limits retained for auditing", a$gwas_beta_ci_lower, c(0.1, 0.1))
 # ...and on the ratio scale, [1.25, 2] becomes [0.5, 0.8].
-a <- annotate_pgs_with_gwas(dq, dt(odds_ratio = 1.5, ci_lower = 1.25, ci_upper = 2))
+a <- annotate_pgs_with_gwas(dq, dt(odds_ratio = 1.5, or_ci_lower = 1.25, or_ci_upper = 2))
 eq("odds ratio interval inverted, with its limits swapped",
-   c(a$gwas_ci_lower_aligned[2], a$gwas_ci_upper_aligned[2]), c(0.5, 0.8))
+   c(a$gwas_or_ci_lower_aligned[2], a$gwas_or_ci_upper_aligned[2]), c(0.5, 0.8))
 ok("aligned interval contains the aligned odds ratio",
-   a$gwas_ci_lower_aligned[2] <= a$gwas_odds_ratio_aligned[2] &&
-   a$gwas_odds_ratio_aligned[2] <= a$gwas_ci_upper_aligned[2])
-a <- annotate_pgs_with_gwas(dq, dt(hazard_ratio = 0.8, ci_lower = 0.5, ci_upper = 1.25))
+   a$gwas_or_ci_lower_aligned[2] <= a$gwas_odds_ratio_aligned[2] &&
+   a$gwas_odds_ratio_aligned[2] <= a$gwas_or_ci_upper_aligned[2])
+a <- annotate_pgs_with_gwas(dq, dt(hazard_ratio = 0.8, hr_ci_lower = 0.5, hr_ci_upper = 1.25))
 eq("hazard ratio interval inverted, with its limits swapped",
-   c(a$gwas_ci_lower_aligned[2], a$gwas_ci_upper_aligned[2]), c(0.8, 2))
+   c(a$gwas_hr_ci_lower_aligned[2], a$gwas_hr_ci_upper_aligned[2]), c(0.8, 2))
 
-# GWAS-SSF allows a second effect column, and the GWAS Catalog documents
-# ci_lower/ci_upper as the interval for the odds ratio. In a file with both beta
-# and an odds ratio, the interval therefore belongs to the odds ratio.
+# Because each interval is named for its estimate, a file can carry several,
+# and each one is aligned on the scale of its own estimate.
 w <- warns(a <- annotate_pgs_with_gwas(dq, dt(beta = log(1.5), odds_ratio = 1.5,
-                                              ci_lower = 1.25, ci_upper = 2)))
-eq("interval belongs to the odds ratio when beta is also present",
-   c(a$gwas_ci_lower_aligned[2], a$gwas_ci_upper_aligned[2]), c(0.5, 0.8))
-ok("an odds ratio interval beside beta raises no warning", length(w) == 0L)
-eq("beta still negated beside an odds ratio", a$gwas_beta_aligned[2], -log(1.5))
-# Files that carry a column for every effect measure leave the unused ones
-# empty, and an all-NA odds ratio must not claim an interval meant for beta.
-a <- annotate_pgs_with_gwas(dq, dt(beta = 0.2, odds_ratio = NA_real_,
-                                   ci_lower = 0.1, ci_upper = 0.3))
-eq("an all-NA odds ratio leaves the interval with beta",
-   c(a$gwas_ci_lower_aligned[2], a$gwas_ci_upper_aligned[2]), c(-0.3, -0.1))
+                                              beta_ci_lower = log(1.25), beta_ci_upper = log(2),
+                                              or_ci_lower = 1.25, or_ci_upper = 2)))
+eq("beta interval negated beside an odds ratio interval",
+   c(a$gwas_beta_ci_lower_aligned[2], a$gwas_beta_ci_upper_aligned[2]), -log(c(2, 1.25)))
+eq("odds ratio interval inverted beside a beta interval",
+   c(a$gwas_or_ci_lower_aligned[2], a$gwas_or_ci_upper_aligned[2]), c(0.5, 0.8))
+ok("two intervals, each on its own scale, raise no warning", length(w) == 0L)
 
 ok("an effect column is required",
    grepl("at least one of", errs(annotate_pgs_with_gwas(dq, dt(se = 0.1)))))
+# Plain ci_lower and ci_upper do not say which estimate they belong to, so they
+# are rejected rather than guessed at, even beside a single estimate that they
+# could only belong to. So is anything else that looks like a confidence limit
+# but is not named for an estimate, since it would otherwise be passed through
+# unaligned.
+e <- errs(annotate_pgs_with_gwas(dq, dt(beta = 0.2, ci_lower = 0.1, ci_upper = 0.3)))
+ok("unprefixed limits rejected beside a single estimate", grepl("named for the estimate", e))
+ok("the message names the columns to rename", grepl("Rename or drop ci_lower, ci_upper", e))
+ok("a lone unprefixed limit rejected",
+   grepl("Rename or drop ci_upper",
+         errs(annotate_pgs_with_gwas(dq, dt(odds_ratio = 1.5, ci_upper = 2)))))
+ok("unprefixed limits rejected even when empty",
+   grepl("Rename or drop ci_lower, ci_upper",
+         errs(annotate_pgs_with_gwas(dq, dt(beta = 0.2, ci_lower = NA_real_,
+                                            ci_upper = NA_real_)))))
+ok("limits with an unrecognized prefix rejected",
+   grepl("Rename or drop odds_ratio_ci_lower, odds_ratio_ci_upper",
+         errs(annotate_pgs_with_gwas(dq, dt(odds_ratio = 1.5, odds_ratio_ci_lower = 1.25,
+                                            odds_ratio_ci_upper = 2)))))
+ok("limits for a z-score rejected, since it has no interval",
+   grepl("Rename or drop z_score_ci_lower",
+         errs(annotate_pgs_with_gwas(dq, dt(z_score = 2, z_score_ci_lower = 1,
+                                            z_score_ci_upper = 3)))))
+ok("limit names checked regardless of case",
+   grepl("Rename or drop BETA_CI_LOWER",
+         errs(annotate_pgs_with_gwas(dq, dt(beta = 0.2, BETA_CI_LOWER = 0.1,
+                                            beta_ci_upper = 0.3)))))
 # Reversing an interval moves each limit into the other's place, so one limit
 # on its own cannot be aligned.
 ok("a lone confidence limit is rejected",
-   grepl("as a pair", errs(annotate_pgs_with_gwas(dq, dt(beta = 0.2, ci_lower = 0.1)))))
-ok("an interval with no estimate to belong to is rejected",
-   grepl("cannot be aligned",
-         errs(annotate_pgs_with_gwas(dq, dt(z_score = 2, ci_lower = 0.1, ci_upper = 0.3)))))
-ok("an all-NA interval needs no estimate",
-   is.na(errs(annotate_pgs_with_gwas(dq, dt(z_score = 2, ci_lower = NA_real_,
-                                            ci_upper = NA_real_)))))
+   grepl("as a pair", errs(annotate_pgs_with_gwas(dq, dt(beta = 0.2, beta_ci_lower = 0.1)))))
+# Limits named for an estimate that the file does not report are most likely
+# named for the wrong one, and could not be checked against it in any case.
+ok("limits with values need their estimate",
+   grepl("none in odds_ratio",
+         errs(annotate_pgs_with_gwas(dq, dt(beta = 0.2, or_ci_lower = 1.1, or_ci_upper = 1.4)))))
+ok("an all-NA estimate does not count",
+   grepl("none in beta",
+         errs(annotate_pgs_with_gwas(dq, dt(odds_ratio = 1.5, beta = NA_real_,
+                                            beta_ci_lower = 0.1, beta_ci_upper = 0.3)))))
+ok("empty limits need no estimate",
+   is.na(errs(annotate_pgs_with_gwas(dq, dt(z_score = 2, beta_ci_lower = NA_real_,
+                                            beta_ci_upper = NA_real_)))))
 
 # A negative "ratio" is a missing-data code or a log ratio in the wrong column,
 # and inverting it would be silently wrong. GWAS-SSF's validator requires >= 0.
@@ -707,46 +736,60 @@ ok("negative hazard ratio rejected",
 # Zero is a valid, if degenerate, ratio, and inverts to Inf.
 ok("zero odds ratio inverts to Inf",
    identical(annotate_pgs_with_gwas(dq, dt(odds_ratio = 0))$gwas_odds_ratio_aligned, c(0, Inf)))
-# A negative limit on the ratio scale means the interval is on the log scale.
-ok("negative limit of a ratio interval rejected",
-   grepl("log scale", errs(annotate_pgs_with_gwas(dq, dt(odds_ratio = 1.5, ci_lower = -0.1,
-                                                         ci_upper = 0.9)))))
+# A log-scale interval named for a ratio: a negative limit gives it away.
+ok("negative limit of an odds ratio interval rejected",
+   grepl("log scale", errs(annotate_pgs_with_gwas(dq, dt(odds_ratio = 1.5, or_ci_lower = -0.1,
+                                                         or_ci_upper = 0.9)))))
+ok("negative limit of a hazard ratio interval rejected",
+   grepl("log scale", errs(annotate_pgs_with_gwas(dq, dt(hazard_ratio = 1.5, hr_ci_lower = -0.1,
+                                                         hr_ci_upper = 0.9)))))
 ok("negative limits accepted for a beta interval",
-   is.na(errs(annotate_pgs_with_gwas(dq, dt(beta = -0.2, ci_lower = -0.3, ci_upper = -0.1)))))
+   is.na(errs(annotate_pgs_with_gwas(dq, dt(beta = -0.2, beta_ci_lower = -0.3,
+                                            beta_ci_upper = -0.1)))))
 # Not every wrong scale shows up in the sign. This interval is on the log scale
 # (it contains log(1.5) = 0.405) but has no negative limit, and would be
 # inverted into nonsense, so the containment check has to catch it.
-w <- warns(annotate_pgs_with_gwas(dq, dt(odds_ratio = 1.5, ci_lower = 0.2, ci_upper = 0.6)))
+w <- warns(annotate_pgs_with_gwas(dq, dt(odds_ratio = 1.5, or_ci_lower = 0.2, or_ci_upper = 0.6)))
 ok("interval that excludes its estimate warned", any(grepl("do not contain odds_ratio", w)))
 ok("the warning counts the rows", any(grepl("in 2 of 2 row", w)))
+# The same mistake the other way round: an odds ratio interval named for beta.
+w <- warns(annotate_pgs_with_gwas(dq, dt(beta = log(1.5), odds_ratio = 1.5,
+                                         beta_ci_lower = 1.25, beta_ci_upper = 2)))
+ok("ratio interval named for beta warned", any(grepl("do not contain beta", w)))
 ok("clean statistics warn about nothing",
    length(warns(annotate_pgs_with_gwas(dq, dt(beta = 0.2, z_score = 4, se = 0.05,
-                                              ci_lower = 0.1, ci_upper = 0.3)))) == 0L)
+                                              beta_ci_lower = 0.1, beta_ci_upper = 0.3)))) == 0L)
 
 # Rows with no resolved orientation get NA for every aligned statistic, not a
 # value that is wrong about half the time.
 a1 <- annotate_pgs_with_gwas(pgs1, qdf(chromosome = "1", position = 100, effect_allele = "A",
         other_allele = "T", effect_allele_frequency = 0.2, z_score = 3, odds_ratio = 1.4,
-        hazard_ratio = 1.1, ci_lower = 1.2, ci_upper = 1.6))
+        hazard_ratio = 1.1, or_ci_lower = 1.2, or_ci_upper = 1.6))
 al <- a1[grepl("_aligned$", names(a1))]
 ok("unresolved row emits NA for every aligned statistic", all(is.na(unlist(al))))
 ok("aligned statistics stay numeric when nothing resolves",
    all(vapply(al, is.numeric, logical(1))))
 eq("unresolved row still reports the raw statistics", a1$gwas_odds_ratio, 1.4)
 
-# Output order: the raw values (position and alleles, the statistics, the
-# frequency), then the aligned statistics in the same order, then the aligned
-# frequency, whatever order the input columns came in. A beta-only file gives
-# exactly the columns it always has.
+# Output order: the raw values (position and alleles, then each statistic
+# followed by its interval, then the frequency), then the aligned statistics in
+# the same order, then the aligned frequency, whatever order the input columns
+# came in. A beta-only file gives exactly the columns it always has.
 tail_from <- function(a, col) names(a)[match(col, names(a)):ncol(a)]
-a <- annotate_pgs_with_gwas(dq, dt(hazard_ratio = 0.8, z_score = 2, beta = -0.2, ci_upper = 1.25,
-                                   odds_ratio = 0.8, ci_lower = 0.5, se = 0.1))
+a <- annotate_pgs_with_gwas(dq, dt(hr_ci_upper = 1.25, hazard_ratio = 0.8, z_score = 2,
+                                   or_ci_lower = 0.5, beta = -0.2, beta_ci_upper = -0.1,
+                                   odds_ratio = 0.8, beta_ci_lower = -0.3, or_ci_upper = 1.25,
+                                   hr_ci_lower = 0.5, se = 0.1))
 eq("statistics follow a fixed order", tail_from(a, "gwas_position_matched"),
    c("gwas_position_matched", "gwas_effect_allele", "gwas_other_allele",
-     "gwas_beta", "gwas_z_score", "gwas_odds_ratio", "gwas_hazard_ratio",
-     "gwas_ci_lower", "gwas_ci_upper", "gwas_effect_allele_frequency",
-     "gwas_beta_aligned", "gwas_z_score_aligned", "gwas_odds_ratio_aligned",
-     "gwas_hazard_ratio_aligned", "gwas_ci_lower_aligned", "gwas_ci_upper_aligned",
+     "gwas_beta", "gwas_beta_ci_lower", "gwas_beta_ci_upper", "gwas_z_score",
+     "gwas_odds_ratio", "gwas_or_ci_lower", "gwas_or_ci_upper",
+     "gwas_hazard_ratio", "gwas_hr_ci_lower", "gwas_hr_ci_upper",
+     "gwas_effect_allele_frequency",
+     "gwas_beta_aligned", "gwas_beta_ci_lower_aligned", "gwas_beta_ci_upper_aligned",
+     "gwas_z_score_aligned",
+     "gwas_odds_ratio_aligned", "gwas_or_ci_lower_aligned", "gwas_or_ci_upper_aligned",
+     "gwas_hazard_ratio_aligned", "gwas_hr_ci_lower_aligned", "gwas_hr_ci_upper_aligned",
      "gwas_effect_allele_frequency_aligned"))
 ok("standard error still passed through unaligned", identical(a$gwas_se, c(0.1, 0.1)))
 eq("a beta-only file gives the columns it always has",
@@ -904,25 +947,29 @@ se  <- round(stats::runif(N, 0.02, 0.2), 4)
 btg <- ifelse(t_swap, -bt, bt)                  # as the target reports it
 bq  <- ifelse(q_swap, -bt, bt)                  # the truth, for the query effect allele
 tga <- tgt
-tga$z_score  <- btg / se
-tga$ci_lower <- btg - 1.96 * se; tga$ci_upper <- btg + 1.96 * se
+tga$z_score       <- btg / se
+tga$beta_ci_lower <- btg - 1.96 * se; tga$beta_ci_upper <- btg + 1.96 * se
 a <- annotate_pgs_with_gwas(pgsr, tga); a <- a[match(key, paste(a$chromosome, a$position)), ]
 ok("randomised z-scores signed for the query effect allele",
    max(abs(a$gwas_z_score_aligned - bq / se)) < 1e-9)
 ok("randomised beta intervals stated for the query effect allele",
-   max(abs(a$gwas_ci_lower_aligned - (bq - 1.96 * se))) < 1e-12 &&
-   max(abs(a$gwas_ci_upper_aligned - (bq + 1.96 * se))) < 1e-12)
+   max(abs(a$gwas_beta_ci_lower_aligned - (bq - 1.96 * se))) < 1e-12 &&
+   max(abs(a$gwas_beta_ci_upper_aligned - (bq + 1.96 * se))) < 1e-12)
 tgr <- tgt[, setdiff(names(tgt), "beta")]
-tgr$odds_ratio <- exp(btg); tgr$hazard_ratio <- exp(btg)
-tgr$ci_lower   <- exp(btg - 1.96 * se); tgr$ci_upper <- exp(btg + 1.96 * se)
+tgr$odds_ratio  <- exp(btg); tgr$hazard_ratio <- exp(btg)
+tgr$or_ci_lower <- exp(btg - 1.96 * se); tgr$or_ci_upper <- exp(btg + 1.96 * se)
+tgr$hr_ci_lower <- tgr$or_ci_lower;      tgr$hr_ci_upper <- tgr$or_ci_upper
 a <- annotate_pgs_with_gwas(pgsr, tgr); a <- a[match(key, paste(a$chromosome, a$position)), ]
 ok("randomised odds ratios inverted for the query effect allele",
    max(abs(log(a$gwas_odds_ratio_aligned) - bq)) < 1e-9)
 ok("randomised hazard ratios inverted likewise",
    max(abs(log(a$gwas_hazard_ratio_aligned) - bq)) < 1e-9)
-ok("randomised ratio intervals stated for the query effect allele",
-   max(abs(log(a$gwas_ci_lower_aligned) - (bq - 1.96 * se))) < 1e-9 &&
-   max(abs(log(a$gwas_ci_upper_aligned) - (bq + 1.96 * se))) < 1e-9)
+ok("randomised odds ratio intervals stated for the query effect allele",
+   max(abs(log(a$gwas_or_ci_lower_aligned) - (bq - 1.96 * se))) < 1e-9 &&
+   max(abs(log(a$gwas_or_ci_upper_aligned) - (bq + 1.96 * se))) < 1e-9)
+ok("randomised hazard ratio intervals likewise",
+   max(abs(log(a$gwas_hr_ci_lower_aligned) - (bq - 1.96 * se))) < 1e-9 &&
+   max(abs(log(a$gwas_hr_ci_upper_aligned) - (bq + 1.96 * se))) < 1e-9)
 
 # --- palindromes: orientation carried only by the frequency ------------------
 set.seed(12)

@@ -210,9 +210,13 @@ Attaches GWAS summary statistics (`gwas`) to a PGS weight file (`pgs`), aligning
 
 | Column | Aligned value |
 |---|---|
-| `beta`, `z_score` | Sign reversed. |
-| `odds_ratio`, `hazard_ratio` | Inverted (1 / x). |
-| `ci_lower`, `ci_upper` | Swapped, and then each reversed in the same way as the estimate that the interval belongs to (see below). |
+| `beta` | Sign reversed. |
+| `beta_ci_lower`, `beta_ci_upper` | Swapped, and then each one's sign reversed. |
+| `z_score` | Sign reversed. |
+| `odds_ratio` | Inverted (1 / x). |
+| `or_ci_lower`, `or_ci_upper` | Swapped, and then each one inverted. |
+| `hazard_ratio` | Inverted (1 / x). |
+| `hr_ci_lower`, `hr_ci_upper` | Swapped, and then each one inverted. |
 | `effect_allele_frequency` | One minus the frequency. |
 
 Returns `pgs`, sorted by chromosome and position, with the following columns appended:
@@ -220,16 +224,16 @@ Returns `pgs`, sorted by chromosome and position, with the following columns app
 - `gwas_*`: the extra columns of `gwas` (standard errors, p-values, sample sizes, and so on), taken from the matched row.
 - The [QC columns](#qc-columns), with the candidate count named `n_gwas_matches`.
 - `gwas_position_matched`, `gwas_effect_allele`, `gwas_other_allele`: the matched row's raw values, for auditing the match.
-- `gwas_beta`, `gwas_z_score`, `gwas_odds_ratio`, `gwas_hazard_ratio`, `gwas_ci_lower`, `gwas_ci_upper`, `gwas_effect_allele_frequency`: the matched row's raw values of the statistics in the table above.
+- The columns in the table above, in the same order, with a `gwas_` prefix (`gwas_beta`, `gwas_beta_ci_lower`, and so on, through `gwas_effect_allele_frequency`): the matched row's raw values of these statistics.
 - The same columns with an `_aligned` suffix (`gwas_beta_aligned` through `gwas_effect_allele_frequency_aligned`): the statistics aligned to the PGS effect allele.
 
 Columns for statistics that `gwas` does not contain are left out, and the aligned columns are `NA` wherever `usable` is `FALSE`.
 
-The limits of a confidence interval are swapped because reversing the effect allele reverses their order: an interval of [0.1, 0.3] for a beta becomes [−0.3, −0.1], and [1.25, 2] for an odds ratio becomes [0.5, 0.8]. Whether the limits are negated or inverted depends on the estimate that the interval belongs to, which `ci_lower` and `ci_upper` do not record. They are taken to belong to `odds_ratio` if `gwas` contains one, then to `hazard_ratio`, and otherwise to `beta`, following the GWAS Catalog, whose [format documentation](https://www.ebi.ac.uk/gwas/docs/summary-statistics-format) describes them as the interval for the odds ratio. Columns that hold only missing values do not count, so an empty `odds_ratio` column does not claim an interval meant for `beta`. To align a log-scale interval for `beta` in a file that also has ratios, drop the ratio columns first.
+The limits of a confidence interval are swapped because reversing the effect allele reverses their order: an interval of [0.1, 0.3] for a beta becomes [−0.3, −0.1], and [1.25, 2] for an odds ratio becomes [0.5, 0.8]. Whether the limits are negated or inverted depends on the estimate that the interval belongs to, so their names must say which estimate that is, with the prefixes `beta_`, `or_`, and `hr_` shown in the table. Plain `ci_lower` and `ci_upper`, the names used by GWAS-SSF, are rejected with an error rather than guessed at, even when `gwas` contains only one estimate they could belong to. So is any other column whose name ends in `ci_lower` or `ci_upper` (such as `odds_ratio_ci_lower`). Rename such columns for the estimate they belong to before calling `annotate_pgs_with_gwas()`.
 
-A wrong guess would produce aligned intervals that are wrong but look plausible, so the guess is checked against the data. A negative limit of an interval on the ratio scale means that the interval is really on the log scale, and is an error. Intervals that do not contain the estimate they are taken to belong to are counted in a warning. Odds ratios and hazard ratios themselves must be non-negative, as GWAS-SSF also requires: a negative ratio is either a missing-data code, which should be recoded to `NA`, or a log ratio, which belongs in `beta`. A ratio of zero is inverted to `Inf`.
+Limits named for the wrong estimate would produce aligned intervals that are wrong but look plausible, so the names are checked against the data. Limits with values need values of the estimate they are named for. A negative limit of an interval for an odds ratio or hazard ratio means that the interval is really on the log scale (an interval for `beta`), and is an error. Intervals that do not contain the estimate they are named for are counted in a warning. Odds ratios and hazard ratios themselves must be non-negative, as GWAS-SSF also requires: a negative ratio is either a missing-data code, which should be recoded to `NA`, or a log ratio, which belongs in `beta`. A ratio of zero is inverted to `Inf`.
 
-All other columns of `gwas` are copied as they are. This is correct for standard errors, p-values, and sample sizes, but not for any other quantity that depends on the effect allele, such as the effect allele frequency in cases. Such columns can be aligned with `allele_flipped` (for a frequency in cases, `ifelse(a$allele_flipped, 1 - a$gwas_freq_cases, a$gwas_freq_cases)`). The statistics in the table above are recognized only by their exact names, so rename columns such as `OR` or `Z` before calling `annotate_pgs_with_gwas()`.
+All other columns of `gwas` are copied as they are. This is correct for standard errors, p-values, and sample sizes, but not for any other quantity that depends on the effect allele, such as the effect allele frequency in cases. Such columns can be aligned with `allele_flipped` (for a frequency in cases, `ifelse(a$allele_flipped, 1 - a$gwas_freq_cases, a$gwas_freq_cases)`). The statistics in the table above are recognized only by their exact names, so rename columns such as `OR`, `Z`, or `L95` before calling `annotate_pgs_with_gwas()`.
 
 #### `match_variants()`
 
@@ -313,13 +317,13 @@ This drops ambiguous palindromic variants and variants whose frequencies disagre
 
 #### Warnings and errors
 
-The functions stop with an error for problems that would make the results wrong: missing required columns, invalid arguments, and frequencies outside [0, 1]. `annotate_pgs_with_gwas()` also stops for negative odds ratios or hazard ratios, negative limits of an interval for either of them, and confidence limits that cannot be aligned (one limit without the other, or limits with no `beta`, `odds_ratio`, or `hazard_ratio` to belong to). The functions warn about problems that may be harmless but deserve a look:
+The functions stop with an error for problems that would make the results wrong: missing required columns, invalid arguments, and frequencies outside [0, 1]. `annotate_pgs_with_gwas()` also stops for negative odds ratios or hazard ratios, and for confidence limits that are not named for an estimate (such as plain `ci_lower` and `ci_upper`), that lack the other limit, that have values when their estimate has none, or that are negative in an interval for a ratio. The functions warn about problems that may be harmless but deserve a look:
 
 - target rows that were dropped because of missing coordinates or invalid alleles;
 - target rows that duplicate another row's variant, since ties between them are broken by row order;
 - a high fraction of unmatched variants (above `unmatched_warn_frac`), which usually points to a mismatch in genome build or chromosome labels (the warning lists the labels found in each input);
 - values that could not be converted to numbers;
-- confidence intervals that do not contain the estimate they are taken to belong to, which suggests that they are on a different scale (`annotate_pgs_with_gwas()` only);
+- confidence intervals that do not contain the estimate they are named for, which suggests that they are named for the wrong estimate or are on a different scale (`annotate_pgs_with_gwas()` only);
 - input columns whose names collide with output columns (for example, when a function is re-run on its own output). The function's own columns take precedence.
 
 ### Examples
@@ -388,7 +392,7 @@ A few notes on PGS Catalog files:
 
 #### Comparing a PGS with GWAS summary statistics
 
-This example attaches GWAS summary statistics to the score from the previous example, for instance to check that the score's weights agree in direction with an independent GWAS. Summary statistics in the GWAS Catalog's standard format ([GWAS-SSF](https://github.com/EBISPOT/gwas-summary-statistics-standard)) already use the column names that `annotate_pgs_with_gwas()` expects, except that the position is called `base_pair_location`, and a z-score is called `z-score` (which `utils::read.delim()` turns into `z.score`):
+This example attaches GWAS summary statistics to the score from the previous example, for instance to check that the score's weights agree in direction with an independent GWAS. Summary statistics in the GWAS Catalog's standard format ([GWAS-SSF](https://github.com/EBISPOT/gwas-summary-statistics-standard)) already use the column names that `annotate_pgs_with_gwas()` expects, with three exceptions: the position is called `base_pair_location`, a z-score is called `z-score` (which `utils::read.delim()` turns into `z.score`), and the confidence limits are called `ci_lower` and `ci_upper`, which do not say which estimate they belong to:
 
 ```r
 source("variant_harmonization/annotate_pgs_with_gwas.R")
@@ -400,6 +404,11 @@ gwas <- utils::read.delim("gwas_sumstats.tsv.gz", na.strings = c("NA", "#NA"),
 names(gwas)[names(gwas) == "base_pair_location"] <- "position"
 names(gwas)[names(gwas) == "z.score"]            <- "z_score"
 
+# Name the confidence limits for the estimate they belong to: here beta, but
+# or_ci_lower and or_ci_upper for an interval for odds_ratio, and so on.
+names(gwas)[names(gwas) == "ci_lower"] <- "beta_ci_lower"
+names(gwas)[names(gwas) == "ci_upper"] <- "beta_ci_upper"
+
 a <- annotate_pgs_with_gwas(pgs, gwas)
 keep <- a$usable & !a$ambiguous & (!a$freq_mismatch | is.na(a$freq_mismatch))
 
@@ -407,7 +416,7 @@ keep <- a$usable & !a$ambiguous & (!a$freq_mismatch | is.na(a$freq_mismatch))
 mean(sign(a$effect_weight[keep]) == sign(a$gwas_beta_aligned[keep]))
 ```
 
-GWAS-SSF's `odds_ratio`, `hazard_ratio`, `ci_lower`, and `ci_upper` columns are aligned too, so for a case-control GWAS that reports odds ratios instead of betas, compare signs with `log(a$gwas_odds_ratio_aligned[keep])`. The other GWAS-SSF columns, such as `standard_error`, `p_value`, and `rsid`, are carried along as `gwas_standard_error`, `gwas_p_value`, and `gwas_rsid`.
+If the confidence limits are named for the wrong estimate, the checks described under [`annotate_pgs_with_gwas()`](#annotate_pgs_with_gwas) will usually catch it. Odds ratios and hazard ratios are aligned too, so for a case-control GWAS that reports odds ratios instead of betas, compare signs with `log(a$gwas_odds_ratio_aligned[keep])`. The other GWAS-SSF columns, such as `standard_error`, `p_value`, and `rsid`, are carried along as `gwas_standard_error`, `gwas_p_value`, and `gwas_rsid`.
 
 #### Working with `match_variants()` directly
 
@@ -464,7 +473,7 @@ This inference becomes unreliable as the minor allele frequency approaches 0.5, 
 - **No left-alignment.** Indels are trimmed using only their own allele strings, and are not left-aligned against a reference genome. Two placements of the same indel within a repeat that are more than `indel_pos_tol` base pairs apart are therefore reported as `allele_mismatch`. Resolving them would require the reference genome sequence (which is what `bcftools norm` uses), so treat `allele_mismatch` on an indel as "possibly represented differently" rather than "absent".
 - **Exact positions for SNPs.** SNPs and MNVs are matched only at their exact position, with no positional tolerance.
 - **One biallelic variant per row.** Multi-allelic records must be split into biallelic rows first.
-- **GWAS columns are aligned by name.** Only the columns listed under [`annotate_pgs_with_gwas()`](#annotate_pgs_with_gwas) are aligned, and only under exactly those names. Any other column that depends on the effect allele is copied as it is.
+- **GWAS columns are aligned by name.** Only the columns listed under [`annotate_pgs_with_gwas()`](#annotate_pgs_with_gwas) are aligned, and only under exactly those names. Columns whose names end in `ci_lower` or `ci_upper` are rejected unless they are among them, but any other column that depends on the effect allele is copied as it is.
 
 ### Performance
 
